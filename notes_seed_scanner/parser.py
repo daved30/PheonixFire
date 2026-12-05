@@ -6,25 +6,39 @@ from typing import Optional
 from .interfaces import NotesParser
 from .models import MatchNotes, NoteEntry
 
-# Matches standalone recording suffix headers like "13-10-37" or "14-27-21"
-HEADER_PATTERN = re.compile(r"^\s*(?:#+\s*)?(\d{2}-\d{2}-\d{2})\s*$")
+# Matches resolution/FPS section dividers like "60FPS 2K" or "30FPS 4K"
+SECTION_BANNER_PATTERN = re.compile(
+    r"^\s*(?:#+\s*)?(?P<banner>\d{2,3}\s*FPS\s+\d+K)\s*$",
+    re.IGNORECASE,
+)
 
-# Matches checklist lines with optional checkbox (- [ ], - [x], * [ ], •, etc.)
-# Captures: (1) check state if present, (2) timestamp MM:SS or HH:MM:SS, (3) optional trailing note
+# Matches recording headers with optional prefix/suffix notes:
+# e.g. "2026-11-23 13-44-21", "AWP Unlocked - 10-46-40", "10-59-44 - Deagle best - Optional Whole Match"
+RECORDING_HEADER_PATTERN = re.compile(
+    r"^(?:(?P<prefix>.+?)\s*[-–—:]\s*)?"
+    r"(?P<match_id>(?:\d{4}-\d{2}-\d{2}\s+)?\d{2}-\d{2}-\d{2})"
+    r"(?:\s*[-–—:]\s*(?P<suffix>.+))?$"
+)
+
+# Matches checklist timestamp items: "- [ ] 01:49 - Deag double kill"
 CHECKLIST_TIMESTAMP_PATTERN = re.compile(
     r"^\s*(?:[-*•]\s*)?(?:\[(?P<check>[xX\s])\]\s*)?"
     r"(?P<timestamp>\d{1,2}:\d{2}(?::\d{2})?)"
     r"(?:\s*[-–—:]\s*|\s+)?(?P<label>.*)?$"
 )
 
-# Matches checklist lines that have a checkbox but NO valid timestamp (e.g. "Probable Hacker...")
+# Matches checklist lines without a timestamp: "- [ ] Probable Hacker - Show starting few moments"
 NON_TIMESTAMP_ITEM_PATTERN = re.compile(
     r"^\s*(?:[-*•]\s*)?\[(?P<check>[xX\s])\]\s*(?P<content>.+)$"
 )
 
 
+def _normalize_dashes(text: str) -> str:
+    """Replace macOS smart en-dashes/em-dashes inside date/time patterns with standard hyphens."""
+    return re.sub(r"(?<=\d)[–—](?=\d)", "-", text)
+
+
 def _timestamp_to_seconds(ts: str) -> float:
-    """Convert 'MM:SS' or 'HH:MM:SS' string into total seconds."""
     parts = [int(p) for p in ts.split(":")]
     if len(parts) == 2:
         minutes, seconds = parts
@@ -37,17 +51,20 @@ def _timestamp_to_seconds(ts: str) -> float:
 
 class AppleNotesChecklistParser(NotesParser):
     """
-    Parses Apple Notes checklists grouped under HH-MM-SS match headers.
-
-    Rules:
-    - Lines matching HH-MM-SS start a new MatchNotes section.
-    - Checked items (- [x]) are recorded in skipped_checked and excluded from processing.
-    - Unchecked timestamp lines (- [ ] 01:49 - Deag double kill) become active NoteEntry items.
-    - Non-timestamp lines inside a section are logged as warnings without crashing.
+    Parses Apple Notes checklists segregated by resolution/FPS banners (e.g., '60FPS 2K' vs '30FPS 4K')
+    and recording headers ('YYYY-MM-DD HH-MM-SS' or 'HH-MM-SS' with optional prefix/suffix descriptions).
     """
+
+    def __init__(self, target_section: str = "60FPS 2K") -> None:
+        self.target_section = self._normalize_banner(target_section)
+
+    @staticmethod
+    def _normalize_banner(banner: str) -> str:
+        return re.sub(r"\s+", " ", banner.strip()).upper()
 
     def parse(self, raw_text: str) -> list[MatchNotes]:
         matches: list[MatchNotes] = []
+        current_section: Optional[str] = None
         current_match: Optional[MatchNotes] = None
 
         for line_num, raw_line in enumerate(raw_text.splitlines(), start=1):
@@ -55,20 +72,47 @@ class AppleNotesChecklistParser(NotesParser):
             if not stripped:
                 continue
 
-            # 1. Check for HH-MM-SS section header
-            header_match = HEADER_PATTERN.match(stripped)
-            if header_match:
-                match_id = header_match.group(1)
-                current_match = MatchNotes(match_id=match_id)
-                matches.append(current_match)
+            # 1. Check for resolution/FPS section banner ("60FPS 2K", "30FPS 4K")
+            banner_match = SECTION_BANNER_PATTERN.match(stripped)
+            if banner_match:
+                current_section = self._normalize_banner(
+                    banner_match.group("banner"))
+                current_match = None
                 continue
 
-            # Ignore top-level title lines appearing before the first HH-MM-SS header (e.g. "60FPS 2K")
+            # Normalize smart dashes between digits (e.g. "10–59-44" -> "10-59-44")
+            normalized_line = _normalize_dashes(stripped)
+
+            # 2. Check for recording header (must NOT start with a checkbox or bullet)
+            if not normalized_line.startswith(("-", "*", "•", "[")):
+                header_match = RECORDING_HEADER_PATTERN.match(normalized_line)
+                if header_match:
+                    # Enforce section segregation (skip 30FPS 4K, etc.)
+                    if current_section is not None and current_section != self.target_section:
+                        current_match = None
+                        continue
+
+                    match_id = re.sub(
+                        r"\s+", " ", header_match.group("match_id").strip())
+                    prefix = (header_match.group("prefix") or "").strip()
+                    suffix = (header_match.group("suffix") or "").strip()
+                    combined_label = " | ".join(
+                        p for p in (prefix, suffix) if p)
+
+                    current_match = MatchNotes(
+                        match_id=match_id,
+                        section_tag=current_section or self.target_section,
+                        match_label=combined_label,
+                    )
+                    matches.append(current_match)
+                    continue
+
+            # Ignore lines if we're in a non-target section (e.g. 30FPS 4K) or before any header
             if current_match is None:
                 continue
 
-            # 2. Check for timestamped entry
-            ts_match = CHECKLIST_TIMESTAMP_PATTERN.match(stripped)
+            # 3. Check for timestamped checklist item
+            ts_match = CHECKLIST_TIMESTAMP_PATTERN.match(normalized_line)
             if ts_match:
                 check_char = ts_match.group("check")
                 is_checked = bool(check_char and check_char.lower() == "x")
@@ -97,8 +141,8 @@ class AppleNotesChecklistParser(NotesParser):
                     current_match.entries.append(entry)
                 continue
 
-            # 3. Check for non-timestamp checklist items (e.g., "- [ ] Probable Hacker...")
-            non_ts_match = NON_TIMESTAMP_ITEM_PATTERN.match(stripped)
+            # 4. Flag non-timestamp checklist lines gracefully
+            non_ts_match = NON_TIMESTAMP_ITEM_PATTERN.match(normalized_line)
             if non_ts_match:
                 content = non_ts_match.group("content").strip()
                 current_match.warnings.append(

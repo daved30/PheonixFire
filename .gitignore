@@ -1,1 +1,8 @@
 .venv
+output/
+dataset/
+runs/
+*.pt
+*.mlpackage
+EOF
+__pycache__

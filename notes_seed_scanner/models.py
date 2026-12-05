@@ -29,8 +29,10 @@ class NoteEntry:
 
 @dataclass
 class MatchNotes:
-    """All parsed entries grouped under a single HH-MM-SS recording header."""
-    match_id: str  # e.g., "13-10-37"
+    """All parsed entries grouped under a single recording header."""
+    match_id: str  # e.g., "2026-11-23 13-44-21" or "13-10-37"
+    section_tag: str = "60FPS 2K"
+    match_label: str = ""
     entries: list[NoteEntry] = field(default_factory=list)
     skipped_checked: list[NoteEntry] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)

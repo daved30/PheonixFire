@@ -1,0 +1,50 @@
+{
+  "target_section": "60FPS 2K",
+  "target_resolution": {
+    "width": 2560,
+    "height": 1440,
+    "fps": 60.0
+  },
+  "search_window": {
+    "before_seconds": 8.0,
+    "after_seconds": 5.0
+  },
+  "red_cross_roi": {
+    "center_x": 1280,
+    "center_y": 720,
+    "box_width": 150,
+    "box_height": 150,
+    "center_dot_mask_radius": 5
+  },
+  "killfeed_owner_roi": {
+    "x1": 20,
+    "y1": 715,
+    "x2": 420,
+    "y2": 815,
+    "lookahead_frames": 20,
+    "min_gold_pixels": 12,
+    "owner_tag": "DaveD"
+  },
+  "hsv_thresholds": {
+    "lower_red_1": [0, 120, 120],
+    "upper_red_1": [12, 255, 255],
+    "lower_red_2": [168, 120, 120],
+    "upper_red_2": [180, 255, 255],
+    "min_red_pixels": 8,
+    "min_consecutive_frames": 1,
+    "lower_gold": [15, 90, 130],
+    "upper_gold": [38, 255, 255]
+  },
+  "audio_backtrack": {
+    "sample_rate": 48000,
+    "lookback_frames": 35,
+    "safety_buffer_frames": 2,
+    "default_fallback_offset_frames": 8,
+    "min_transient_ratio": 1.4
+  },
+  "clustering_and_padding": {
+    "merge_gap_seconds": 4.0,
+    "pre_shot_padding_frames": 60,
+    "post_confirm_padding_frames": 65
+  }
+}
